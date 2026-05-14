@@ -47,9 +47,9 @@
           "spark.chronon.table_write.format": "iceberg",
           "spark.default.parallelism": "10",
           "spark.driver.cores": "1",
-          "spark.driver.memory": "512m",
+          "spark.driver.memory": "2g",
           "spark.executor.cores": "1",
-          "spark.executor.memory": "512m",
+          "spark.executor.memory": "1g",
           "spark.sql.catalog.spark_catalog": "org.apache.iceberg.spark.SparkSessionCatalog",
           "spark.sql.catalog.spark_catalog.catalog-impl": "org.apache.iceberg.gcp.bigquery.BigQueryMetastoreCatalog",
           "spark.sql.catalog.spark_catalog.gcp.bigquery.location": "us-central1",
@@ -153,9 +153,9 @@
               "spark.chronon.table_write.format": "iceberg",
               "spark.default.parallelism": "10",
               "spark.driver.cores": "1",
-              "spark.driver.memory": "512m",
+              "spark.driver.memory": "2g",
               "spark.executor.cores": "1",
-              "spark.executor.memory": "512m",
+              "spark.executor.memory": "1g",
               "spark.sql.catalog.spark_catalog": "org.apache.iceberg.spark.SparkSessionCatalog",
               "spark.sql.catalog.spark_catalog.catalog-impl": "org.apache.iceberg.gcp.bigquery.BigQueryMetastoreCatalog",
               "spark.sql.catalog.spark_catalog.gcp.bigquery.location": "us-central1",
@@ -220,6 +220,7 @@
         "image": "us-docker.pkg.dev/vertex-ai/training/xgboost-cpu.2-1:latest",
         "jobConfigs": {
           "eta": "0.1",
+          "feature-columns": "user_id_click_event_average_7d,listing_price_cents,price_log,price_bucket,user_click_to_view_rate_7d,user_click_rate_delta_1d_30d,price_x_user_click_rate_7d",
           "max-depth": "4",
           "num-boost-round": "50"
         },
@@ -243,7 +244,7 @@
               },
               "startPartition": "2025-07-01"
             },
-            "table": "data.gcp_ctr_labels_v1__0"
+            "table": "data.gcp_ctr_labels_v1__1"
           }
         },
         "trainingDataWindow": {
@@ -323,9 +324,9 @@
                         "spark.chronon.table_write.format": "iceberg",
                         "spark.default.parallelism": "10",
                         "spark.driver.cores": "1",
-                        "spark.driver.memory": "512m",
+                        "spark.driver.memory": "2g",
                         "spark.executor.cores": "1",
-                        "spark.executor.memory": "512m",
+                        "spark.executor.memory": "1g",
                         "spark.sql.catalog.spark_catalog": "org.apache.iceberg.spark.SparkSessionCatalog",
                         "spark.sql.catalog.spark_catalog.catalog-impl": "org.apache.iceberg.gcp.bigquery.BigQueryMetastoreCatalog",
                         "spark.sql.catalog.spark_catalog.gcp.bigquery.location": "us-central1",
@@ -765,9 +766,9 @@
                         "spark.chronon.table_write.format": "iceberg",
                         "spark.default.parallelism": "10",
                         "spark.driver.cores": "1",
-                        "spark.driver.memory": "512m",
+                        "spark.driver.memory": "2g",
                         "spark.executor.cores": "1",
-                        "spark.executor.memory": "512m",
+                        "spark.executor.memory": "1g",
                         "spark.sql.catalog.spark_catalog": "org.apache.iceberg.spark.SparkSessionCatalog",
                         "spark.sql.catalog.spark_catalog.catalog-impl": "org.apache.iceberg.gcp.bigquery.BigQueryMetastoreCatalog",
                         "spark.sql.catalog.spark_catalog.gcp.bigquery.location": "us-central1",
@@ -845,7 +846,7 @@
                           "user_id": "user_id",
                           "view_event": "IF(event_type = 'view', 1, 0)"
                         },
-                        "timeColumn": "unix_millis(TIMESTAMP(event_time_ms))"
+                        "timeColumn": "event_time_ms"
                       },
                       "table": "data.gcp_exports_user_activities__0",
                       "topic": "pubsub://user-activities-v2/project=canary-443022/subscription=user-activities-v2-sub/serde=pubsub_schema/schemaId=user-activities"
@@ -888,9 +889,9 @@
                   "spark.chronon.table_write.format": "iceberg",
                   "spark.default.parallelism": "10",
                   "spark.driver.cores": "1",
-                  "spark.driver.memory": "512m",
+                  "spark.driver.memory": "2g",
                   "spark.executor.cores": "1",
-                  "spark.executor.memory": "512m",
+                  "spark.executor.memory": "1g",
                   "spark.sql.catalog.spark_catalog": "org.apache.iceberg.spark.SparkSessionCatalog",
                   "spark.sql.catalog.spark_catalog.catalog-impl": "org.apache.iceberg.gcp.bigquery.BigQueryMetastoreCatalog",
                   "spark.sql.catalog.spark_catalog.gcp.bigquery.location": "us-central1",
@@ -945,13 +946,13 @@
               "onlineSchedule": "0 3 * * *",
               "stepDays": 30
             },
-            "name": "gcp.demo.derivations_v1__2",
+            "name": "gcp.demo.derivations_v1__4",
             "online": 1,
             "outputNamespace": "data",
             "production": 0,
             "samplePercent": 100.0,
             "team": "gcp",
-            "version": "2"
+            "version": "4"
           },
           "rowIds": [
             "event_id"

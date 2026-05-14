@@ -18,7 +18,8 @@ from click.testing import CliRunner
 from rich.text import Text
 
 from ai.chronon.cli.formatter import Format
-from ai.chronon.repo.hub_runner import hub, redeploy_streaming
+from ai.chronon.repo.hub_runner import HubConfig, _get_zipline_hub, get_repo_hub_conf, hub, redeploy_streaming
+from ai.chronon.repo.zipline import zipline
 
 
 def _plain(text: str) -> str:
@@ -54,6 +55,38 @@ class TestHubRunner:
         result = self._run_and_print(runner, hub, ["--help"])
         assert result.exit_code == 0
         assert "Usage:" in result.output
+
+    def test_hub_workflow_group_help(self):
+        runner = CliRunner()
+        result = self._run_and_print(runner, hub, ["workflow", "--help"])
+        assert result.exit_code == 0
+        assert "status" in result.output
+        assert "wait" in result.output
+
+    def test_top_level_agent_group_help(self):
+        runner = CliRunner()
+        result = self._run_and_print(runner, zipline, ["agent", "--help"])
+        assert result.exit_code == 0
+        assert "start" in result.output
+        assert "resume" in result.output
+        assert "report" in result.output
+        assert "journal" in result.output
+
+    def test_get_repo_hub_conf_uses_compiled_team_metadata(self, canary):
+        hub_conf = get_repo_hub_conf(root_dir=canary)
+        assert hub_conf.hub_url == "http://localhost:3903"
+        assert hub_conf.frontend_url == "http://localhost:3000"
+        assert hub_conf.eval_url == "http://localhost:3904"
+
+    def test_get_zipline_hub_preserves_eval_url(self):
+        hub_conf = HubConfig(
+            hub_url="http://localhost:3903",
+            frontend_url="http://localhost:3000",
+            eval_url="http://localhost:3904",
+        )
+        zipline_hub = _get_zipline_hub(None, hub_conf, use_auth=False)
+        assert zipline_hub.base_url == "http://localhost:3903"
+        assert zipline_hub.eval_url == "http://localhost:3904"
 
     @patch('requests.post')
     @patch('ai.chronon.repo.hub_runner.get_current_branch')
@@ -99,6 +132,32 @@ class TestHubRunner:
         # Check headers
         headers = call_args[1]['headers']
         assert headers['Content-Type'] == "application/json"
+
+    @patch('requests.post')
+    @patch('ai.chronon.repo.hub_runner.get_current_branch')
+    def test_backfill_includes_agent_run_id(
+        self,
+        mock_get_current_branch,
+        mock_post,
+        canary,
+        online_join_conf,
+    ):
+        mock_get_current_branch.return_value = "test-branch"
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, hub, [
+            'backfill',
+            online_join_conf,
+            '--repo', canary,
+            '--no-use-auth',
+            '--start-ds', '2024-01-15',
+            '--end-ds', '2024-02-15',
+            '--agent-run-id', 'run-123',
+        ])
+
+        assert result.exit_code == 0
+        json_payload = mock_post.call_args[1]['json']
+        assert json_payload['agentRunId'] == 'run-123'
 
     @patch('requests.post')
     @patch('ai.chronon.repo.hub_runner.get_current_branch')
@@ -815,3 +874,167 @@ class TestHubRunner:
         assert apply_payload['user'] == "test@example.com"
         assert len(apply_payload['affectedConfs']) == 1
         assert apply_payload['affectedConfs'][0]['confName'] == "aws.my_conf.v1"
+
+    @patch('requests.post')
+    @patch('ai.chronon.repo.hub_runner.get_user_email')
+    @patch('ai.chronon.repo.hub_runner._get_repo_branch')
+    def test_agent_start_invokes_tracking_api(
+        self,
+        mock_get_repo_branch,
+        mock_get_user_email,
+        mock_post,
+        canary,
+    ):
+        mock_get_repo_branch.return_value = 'feature/demo'
+        mock_get_user_email.return_value = 'test@example.com'
+        mock_response = Mock()
+        mock_response.json.return_value = {'runId': 'run-123'}
+        mock_response.raise_for_status.return_value = None
+        mock_post.return_value = mock_response
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, zipline, [
+            'agent',
+            'start',
+            'demo-canary-window',
+            '--repo', canary,
+            '--no-use-auth',
+            '--task', 'Add a 60 day window and run a backfill.',
+        ])
+
+        assert result.exit_code == 0
+        call_args = mock_post.call_args
+        assert call_args[0][0].endswith('/agents/v2/start')
+        assert call_args[1]['json']['runName'] == 'demo-canary-window'
+        assert call_args[1]['json']['branch'] == 'feature/demo'
+        assert call_args[1]['json']['task'] == 'Add a 60 day window and run a backfill.'
+
+    @patch('requests.get')
+    @patch('requests.post')
+    @patch('ai.chronon.repo.hub_runner.get_user_email')
+    @patch('ai.chronon.repo.hub_runner._get_repo_branch')
+    def test_agent_resume_invokes_tracking_api(
+        self,
+        mock_get_repo_branch,
+        mock_get_user_email,
+        mock_post,
+        mock_get,
+        canary,
+    ):
+        mock_get_repo_branch.return_value = 'feature/demo'
+        mock_get_user_email.return_value = 'test@example.com'
+
+        start_response = Mock()
+        start_response.json.return_value = {'runId': 'run-456', 'sessionId': 'session-123'}
+        start_response.raise_for_status.return_value = None
+        mock_post.return_value = start_response
+
+        show_response = Mock()
+        show_response.json.return_value = {
+            'run': {
+                'runId': 'session-123',
+                'runName': 'demo-canary-window',
+                'scope': canary,
+                'task': 'Continue the workflow.',
+                'mode': 'DRAFT',
+            }
+        }
+        show_response.raise_for_status.return_value = None
+        mock_get.return_value = show_response
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, zipline, [
+            'agent',
+            'resume',
+            'session-123',
+            '--repo', canary,
+            '--no-use-auth',
+            '--task', 'Continue the workflow.',
+        ])
+
+        assert result.exit_code == 0
+        post_args = mock_post.call_args
+        assert post_args[0][0].endswith('/agents/v2/start')
+        assert post_args[1]['json']['resumeRunId'] == 'session-123'
+        assert post_args[1]['json']['branch'] == 'feature/demo'
+        assert post_args[1]['json']['task'] == 'Continue the workflow.'
+
+    @patch('requests.get')
+    def test_agent_journal_list_accepts_run_id(
+        self,
+        mock_get,
+        canary,
+    ):
+        mock_response = Mock()
+        mock_response.json.return_value = {'entries': []}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, zipline, [
+            'agent',
+            'journal',
+            'list',
+            '--repo', canary,
+            '--no-use-auth',
+            '--run-id', 'session-123',
+        ])
+
+        assert result.exit_code == 0
+        call_args = mock_get.call_args
+        assert call_args[1]['params']['runId'] == 'session-123'
+
+    @patch('requests.get')
+    def test_agent_journal_list_accepts_run_name_without_scope_default(
+        self,
+        mock_get,
+        canary,
+    ):
+        mock_response = Mock()
+        mock_response.json.return_value = {'entries': []}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, zipline, [
+            'agent',
+            'journal',
+            'list',
+            '--repo', canary,
+            '--no-use-auth',
+            '--run-name', 'demo-canary-window',
+        ])
+
+        assert result.exit_code == 0
+        call_args = mock_get.call_args
+        assert call_args[1]['params'] == {'runName': 'demo-canary-window'}
+
+    @patch('requests.get')
+    def test_workflow_wait_polls_until_success(
+        self,
+        mock_get,
+        canary,
+    ):
+        running_response = Mock()
+        running_response.json.return_value = {'workflowId': 'wf-1', 'status': 'RUNNING'}
+        running_response.raise_for_status.return_value = None
+
+        success_response = Mock()
+        success_response.json.return_value = {'workflowId': 'wf-1', 'status': 'SUCCEEDED'}
+        success_response.raise_for_status.return_value = None
+
+        mock_get.side_effect = [running_response, success_response]
+
+        runner = CliRunner()
+        result = self._run_and_print(runner, hub, [
+            'workflow',
+            'wait',
+            'wf-1',
+            '--repo', canary,
+            '--no-use-auth',
+            '--poll-seconds', '0',
+            '--timeout-seconds', '5',
+        ])
+
+        assert result.exit_code == 0
+        assert mock_get.call_count == 2

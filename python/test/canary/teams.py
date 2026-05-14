@@ -82,9 +82,9 @@ gcp = Team(
             "spark.chronon.coalesce.factor": "10",
             "spark.default.parallelism": "10",
             "spark.sql.shuffle.partitions": "10",
-            "spark.driver.memory": "512m",
+            "spark.driver.memory": "2g",
             "spark.driver.cores": "1",
-            "spark.executor.memory": "512m",
+            "spark.executor.memory": "1g",
             "spark.executor.cores": "1",
         },
         modeConfigs={

@@ -1,11 +1,14 @@
 import functools
+import glob
 import json
 import logging
 import os
+import subprocess
 import sys
+import time
 from dataclasses import dataclass
-from datetime import date, timedelta
-from typing import Optional
+from datetime import date, datetime, timedelta
+from typing import Any, Optional
 
 import click
 import requests
@@ -97,6 +100,24 @@ def _resolve_data_type_kinds(obj):
 
 DEFAULT_TEAM_METADATA_CONF = "compiled/teams_metadata/default/default_team_metadata"
 
+AGENT_MODE_PLAN = "PLAN"
+AGENT_MODE_DRAFT = "DRAFT"
+AGENT_MODE_EXECUTE = "EXECUTE"
+AGENT_STATUS_PENDING = "PENDING"
+AGENT_STATUS_RUNNING = "RUNNING"
+AGENT_STATUS_SUCCEEDED = "SUCCEEDED"
+AGENT_STATUS_FAILED = "FAILED"
+WORKFLOW_STATUS_NAMES = {
+    0: "UNKNOWN",
+    1: "WAITING",
+    2: "RUNNING",
+    3: "SUCCEEDED",
+    4: "FAILED",
+    5: "CANCELLED",
+    6: "CANCEL_PENDING",
+}
+TERMINAL_WORKFLOW_STATUSES = {"SUCCEEDED", "FAILED", "CANCELLED"}
+
 
 @dataclass
 class HubConfig:
@@ -111,6 +132,203 @@ class HubConfig:
     auth_scope: Optional[str] = None
 
 
+def _enum_name(value: Any, mapping: dict[int, str]) -> str:
+    if isinstance(value, str):
+        return value.upper()
+    if isinstance(value, int):
+        return mapping.get(value, str(value))
+    return str(value) if value is not None else "UNKNOWN"
+
+
+def _workflow_status_name(value: Any) -> str:
+    return _enum_name(value, WORKFLOW_STATUS_NAMES)
+
+
+def _agent_run_mode_name(value: Any) -> str:
+    return _enum_name(
+        value,
+        {
+            0: AGENT_MODE_PLAN,
+            1: AGENT_MODE_DRAFT,
+            2: AGENT_MODE_EXECUTE,
+        },
+    )
+
+
+def _agent_run_status_name(value: Any) -> str:
+    return _enum_name(
+        value,
+        {
+            0: AGENT_STATUS_PENDING,
+            1: AGENT_STATUS_RUNNING,
+            2: AGENT_STATUS_SUCCEEDED,
+            3: AGENT_STATUS_FAILED,
+        },
+    )
+
+
+def _get_repo_branch(repo_root: str) -> str:
+    try:
+        return (
+            subprocess.check_output(
+                ["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
+                stderr=subprocess.DEVNULL,
+            )
+            .decode("utf-8")
+            .strip()
+        )
+    except subprocess.CalledProcessError as exc:
+        raise click.ClickException(f"Could not determine git branch for repo {repo_root}: {exc}") from exc
+
+
+def _read_optional_text_file(file_path: Optional[str]) -> Optional[str]:
+    if not file_path:
+        return None
+    with open(file_path, "r", encoding="utf-8") as file_handle:
+        return file_handle.read()
+
+
+def _read_optional_plan_file(file_path: Optional[str]) -> Optional[list[dict[str, Any]]]:
+    if not file_path:
+        return None
+    with open(file_path, "r", encoding="utf-8") as file_handle:
+        plan = json.load(file_handle)
+    if not isinstance(plan, list):
+        raise click.ClickException("Plan file must contain a JSON list of plan steps.")
+    return plan
+
+
+def _read_optional_experiments_file(file_path: Optional[str]) -> Optional[list[dict[str, Any]]]:
+    if not file_path:
+        return None
+    with open(file_path, "r", encoding="utf-8") as file_handle:
+        experiments = json.load(file_handle)
+    if not isinstance(experiments, list):
+        raise click.ClickException("Experiments file must contain a JSON list of experiments.")
+    return experiments
+
+
+def _agent_run_ui_url(frontend_url: str, run_id: str) -> str:
+    return f"{frontend_url.rstrip('/')}/agent-runs/{run_id}/overview"
+
+
+def _truncate_text(value: Optional[str], max_length: int = 96) -> Optional[str]:
+    if value is None:
+        return None
+    normalized = " ".join(value.split())
+    if len(normalized) <= max_length:
+        return normalized
+    return f"{normalized[: max_length - 1].rstrip()}…"
+
+
+def _get_tracking_zipline_hub(
+    repo: str,
+    hub_url: Optional[str],
+    use_auth: bool,
+    format: Format = Format.TEXT,
+) -> tuple[ZiplineHub, HubConfig, str]:
+    repo_root = os.path.abspath(repo)
+    hub_conf = get_repo_hub_conf(root_dir=repo_root)
+    return _get_zipline_hub(hub_url, hub_conf, use_auth, format), hub_conf, repo_root
+
+
+def _print_agent_start_result(result: dict, frontend_url: str, format: Format = Format.TEXT):
+    if format == Format.JSON:
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    print_success("Agent run started.", format=format)
+    print_key_value("Run ID", result["runId"], format=format)
+    print_key_value("Name", result["runName"], format=format)
+    print_key_value("Scope", result["scope"], format=format)
+    print_key_value("Branch", result["branch"], format=format)
+    print_key_value("Mode", _agent_run_mode_name(result["mode"]).lower(), format=format)
+    if result.get("sessionId") and result["sessionId"] != result["runId"]:
+        print_key_value("Session", result["sessionId"], format=format)
+    if result.get("task"):
+        print_key_value("Task", result["task"], format=format)
+    print_url("UI", result["uiUrl"], format=format)
+
+
+def _print_agent_run(run: Optional[dict], frontend_url: str, format: Format = Format.TEXT):
+    if format == Format.JSON:
+        click.echo(json.dumps({"run": run}, indent=2))
+        return
+
+    if not run:
+        print_info("Agent run not found.", format=format)
+        return
+
+    print_key_value("Run ID", run.get("runId", "N/A"), format=format)
+    print_key_value("Name", run.get("runName", "N/A"), format=format)
+    print_key_value("Scope", run.get("scope", "N/A"), format=format)
+    print_key_value("Branch", run.get("branch", "N/A"), format=format)
+    print_key_value("User", run.get("user", "N/A"), format=format)
+    print_key_value("Mode", _agent_run_mode_name(run.get("mode")).lower(), format=format)
+    print_key_value("Status", _agent_run_status_name(run.get("status")).lower(), format=format)
+    print_key_value("Linked workflows", len(run.get("linkedWorkflowIds") or []), format=format)
+    if run.get("sessionId") and run.get("sessionId") != run.get("runId"):
+        print_key_value("Session", run["sessionId"], format=format)
+    if run.get("summary"):
+        print_key_value("Summary", run["summary"], format=format)
+    if run.get("task"):
+        print_key_value("Task", run["task"], format=format)
+    print_url("UI", _agent_run_ui_url(frontend_url, run["runId"]), format=format)
+
+
+def _print_agent_runs(runs: list[dict], total_count: int, frontend_url: str, format: Format = Format.TEXT):
+    if format == Format.JSON:
+        click.echo(json.dumps({"runs": runs, "totalCount": total_count}, indent=2))
+        return
+
+    print_key_value("Total runs", total_count, format=format)
+    for run in runs:
+        label = f"{run.get('runName', 'unnamed')} ({run.get('runId', 'unknown')})"
+        description = _truncate_text(run.get("summary") or run.get("task"))
+        value = (
+            f"{_agent_run_status_name(run.get('status')).lower()} | "
+            f"{len(run.get('linkedWorkflowIds') or [])} workflows | "
+            f"{run.get('branch', 'n/a')}"
+        )
+        if description:
+            value = f"{value} | {description}"
+        print_key_value(label, value, format=format)
+        print_url("UI", _agent_run_ui_url(frontend_url, run["runId"]), format=format)
+
+
+def _print_agent_journal_entries(entries: list[dict], format: Format = Format.TEXT):
+    if format == Format.JSON:
+        click.echo(json.dumps({"entries": entries}, indent=2))
+        return
+
+    if not entries:
+        print_info("No journal entries found.", format=format)
+        return
+
+    for entry in entries:
+        label = entry.get("runName") or entry.get("entryId", "entry")
+        summary = entry.get("summary", "")
+        print_key_value(label, summary, format=format)
+
+
+def _print_workflow_status(response_json: dict, format: Format = Format.TEXT):
+    if format == Format.JSON:
+        click.echo(json.dumps(response_json, indent=2))
+        return
+
+    print_key_value("Workflow ID", response_json.get("workflowId", "N/A"), format=format)
+    print_key_value("Conf", response_json.get("confName", "N/A"), format=format)
+    print_key_value("Mode", response_json.get("mode", "N/A"), format=format)
+    print_key_value("Branch", response_json.get("branch", "N/A"), format=format)
+    print_key_value("Status", _workflow_status_name(response_json.get("status")).lower(), format=format)
+    print_key_value(
+        "Range",
+        f"{response_json.get('startPartition', 'N/A')} to {response_json.get('endPartition', 'N/A')}",
+        format=format,
+    )
+    print_key_value("Nodes", len(response_json.get("nodeExecutions") or []), format=format)
+
+
 SCHEDULE_NONE_STR = "None"
 
 @dataclass
@@ -121,6 +339,11 @@ class ScheduleModes:
 
 @click.group(help="Manage Zipline Hub workflows, schedules, and evaluations.")
 def hub():
+    pass
+
+
+@click.group(help="Track Zipline Agent Runs and shared journal entries.")
+def agent():
     pass
 
 
@@ -214,8 +437,181 @@ def common_options(func):
     return func
 
 
+def tracking_options(func):
+    func = repo_option(func)
+    func = hub_url_option(func)
+    func = use_auth_option(func)
+    func = format_option(func)
+    return func
+
+
 def conf_argument(func):
     return click.argument("conf")(func)
+
+
+def run_name_argument(func):
+    return click.argument("name")(func)
+
+
+def agent_task_option(func):
+    return click.option(
+        "--task",
+        help="Natural-language task to attach to the tracked Agent Run.",
+        type=str,
+        required=False,
+        default=None,
+    )(func)
+
+
+def agent_branch_option(func):
+    return click.option(
+        "--branch",
+        help="Branch associated with the tracked Agent Run. Defaults to the repo's current branch.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def agent_scope_option(func):
+    return click.option(
+        "--scope",
+        help="Journal scope for related runs. Defaults to the resolved repo root path.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def agent_mode_option(func):
+    return click.option(
+        "--mode",
+        help="Optional run mode label. Defaults to execute.",
+        type=click.Choice(
+            [AGENT_MODE_PLAN, AGENT_MODE_DRAFT, AGENT_MODE_EXECUTE],
+            case_sensitive=False,
+        ),
+        default=AGENT_MODE_EXECUTE,
+        show_default=True,
+    )(func)
+
+
+def optional_agent_mode_option(func):
+    return click.option(
+        "--mode",
+        help="Optional run mode label. Defaults to the existing run's mode when resuming.",
+        type=click.Choice(
+            [AGENT_MODE_PLAN, AGENT_MODE_DRAFT, AGENT_MODE_EXECUTE],
+            case_sensitive=False,
+        ),
+        default=None,
+    )(func)
+
+
+def run_id_argument(func):
+    return click.argument("run_id")(func)
+
+
+def workflow_id_argument(func):
+    return click.argument("workflow_id")(func)
+
+
+def agent_status_option(func):
+    return click.option(
+        "--status",
+        help="Optional tracked Agent Run status.",
+        type=click.Choice(
+            [
+                AGENT_STATUS_PENDING,
+                AGENT_STATUS_RUNNING,
+                AGENT_STATUS_SUCCEEDED,
+                AGENT_STATUS_FAILED,
+            ],
+            case_sensitive=False,
+        ),
+        default=None,
+    )(func)
+
+
+def plan_file_option(func):
+    return click.option(
+        "--plan-file",
+        help="Path to a JSON file containing the current run plan as a list of step objects.",
+        type=click.Path(exists=True, dir_okay=False),
+        default=None,
+    )(func)
+
+
+def diff_file_option(func):
+    return click.option(
+        "--diff-file",
+        help="Path to a text file containing the current diff to show in the UI.",
+        type=click.Path(exists=True, dir_okay=False),
+        default=None,
+    )(func)
+
+
+def experiments_file_option(func):
+    return click.option(
+        "--experiments-file",
+        help="Path to a JSON file containing experiment summaries, metrics, jobs, and diffs.",
+        type=click.Path(exists=True, dir_okay=False),
+        default=None,
+    )(func)
+
+
+def summary_option(func):
+    return click.option(
+        "--summary",
+        help="Short status summary for the Agent Run or journal entry.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def agent_run_id_option(func):
+    return click.option(
+        "--agent-run-id",
+        help="Optional Agent Run ID to associate with the submitted workflow.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def journal_run_id_option(func):
+    return click.option(
+        "--run-id",
+        help="Optional Agent Run ID to filter journal entries to a single run session.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def journal_run_name_option(func):
+    return click.option(
+        "--run-name",
+        help="Optional Agent Run name to search globally for prior journal entries tied to the same workflow.",
+        type=str,
+        default=None,
+    )(func)
+
+
+def list_limit_option(func):
+    return click.option(
+        "--limit",
+        help="Maximum number of items to return.",
+        type=int,
+        default=20,
+        show_default=True,
+    )(func)
+
+
+def list_offset_option(func):
+    return click.option(
+        "--offset",
+        help="Result offset for pagination.",
+        type=int,
+        default=0,
+        show_default=True,
+    )(func)
 
 
 def ds_option(func):
@@ -315,6 +711,7 @@ def _get_zipline_hub(
         base_url=base_url,
         sa_name=hub_conf.sa_name,
         use_auth=use_auth,
+        eval_url=hub_conf.eval_url,
         cloud_provider=hub_conf.cloud_provider,
         scope=scope,
         format=format,
@@ -509,6 +906,7 @@ def submit_workflow(
     mode,
     start_ds,
     end_ds,
+    agent_run_id=None,
     hub_url=None,
     use_auth=True,
     format: Format = Format.TEXT,
@@ -541,6 +939,7 @@ def submit_workflow(
             end=end_ds,
             conf_hash=conf_name_to_hash_dict[conf_name].hash,
             skip_long_running=False,
+            agent_run_id=agent_run_id,
         )
 
     workflow_id = response_json.get("workflowId", "N/A")
@@ -551,6 +950,8 @@ def submit_workflow(
     print_key_value("🆔 Workflow ID", workflow_id, format=format)
     print_key_value("📦 Conf", conf_name, format=format)
     print_key_value("⚙️  Mode", mode, format=format)
+    if agent_run_id:
+        print_key_value("🤖 Agent Run", agent_run_id, format=format)
     print_wf_url(
         conf=conf,
         conf_name=conf_name,
@@ -608,6 +1009,190 @@ def submit_schedule(
     print_key_value("🗓️  Schedules", readable_schedules, format=format)
 
 
+@agent.command()
+@run_name_argument
+@tracking_options
+@agent_task_option
+@agent_scope_option
+@agent_branch_option
+@agent_mode_option
+@jsonify_exceptions_if_json_format
+def start(name, repo, hub_url, use_auth, format, task, scope, branch, mode):
+    """Start a tracked Agent Run in Zipline Hub."""
+    zipline_hub, hub_conf, repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    resolved_scope = scope or repo_root
+    resolved_branch = branch or _get_repo_branch(repo_root)
+    response = zipline_hub.call_agent_start_api(
+        run_name=name,
+        scope=resolved_scope,
+        branch=resolved_branch,
+        user=get_user_email(),
+        mode=mode.upper(),
+        task=task,
+    )
+    canonical_run_id = response.get("sessionId") or response["runId"]
+    result = {
+        "runId": response["runId"],
+        "sessionId": response.get("sessionId"),
+        "runName": name,
+        "scope": resolved_scope,
+        "branch": resolved_branch,
+        "mode": mode.upper(),
+        "task": task,
+        "uiUrl": _agent_run_ui_url(hub_conf.frontend_url, canonical_run_id),
+    }
+    _print_agent_start_result(result, hub_conf.frontend_url, format=format)
+
+
+@agent.command()
+@run_id_argument
+@tracking_options
+@agent_task_option
+@agent_branch_option
+@optional_agent_mode_option
+@jsonify_exceptions_if_json_format
+def resume(run_id, repo, hub_url, use_auth, format, task, branch, mode):
+    """Resume an existing Agent Run session with a new tracked attempt."""
+    zipline_hub, hub_conf, repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    resolved_branch = branch or _get_repo_branch(repo_root)
+    response = zipline_hub.call_agent_start_api(
+        branch=resolved_branch,
+        user=get_user_email(),
+        mode=mode.upper() if mode else None,
+        task=task,
+        resume_run_id=run_id,
+    )
+    resumed_run = zipline_hub.call_agent_run_api(response.get("sessionId") or response["runId"]).get("run", {})
+    canonical_run_id = response.get("sessionId") or response["runId"]
+    result = {
+        "runId": response["runId"],
+        "sessionId": response.get("sessionId"),
+        "runName": resumed_run.get("runName") or run_id,
+        "scope": resumed_run.get("scope") or repo_root,
+        "branch": resolved_branch,
+        "mode": mode.upper() if mode else _agent_run_mode_name(resumed_run.get("mode") or AGENT_MODE_EXECUTE),
+        "task": task or resumed_run.get("task"),
+        "uiUrl": _agent_run_ui_url(hub_conf.frontend_url, canonical_run_id),
+    }
+    _print_agent_start_result(result, hub_conf.frontend_url, format=format)
+
+
+@agent.command()
+@run_id_argument
+@tracking_options
+@agent_status_option
+@summary_option
+@plan_file_option
+@experiments_file_option
+@diff_file_option
+@jsonify_exceptions_if_json_format
+def report(run_id, repo, hub_url, use_auth, format, status, summary, plan_file, experiments_file, diff_file):
+    """Update tracked Agent Run state in Zipline Hub."""
+    plan = _read_optional_plan_file(plan_file)
+    experiments = _read_optional_experiments_file(experiments_file)
+    diff = _read_optional_text_file(diff_file)
+    normalized_status = status.upper() if status else None
+    if normalized_status is None and summary is None and plan is None and experiments is None and diff is None:
+        raise click.ClickException(
+            "Nothing to update. Provide at least one of --status, --summary, --plan-file, --experiments-file, or --diff-file."
+        )
+
+    zipline_hub, _hub_conf, _repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    response = zipline_hub.call_agent_update_api(
+        run_id=run_id,
+        status=normalized_status,
+        plan=plan,
+        experiments=experiments,
+        diff=diff,
+        summary=summary,
+    )
+    if format == Format.JSON:
+        click.echo(json.dumps(response, indent=2))
+        return
+    print_success(f"Updated Agent Run {run_id}.", format=format)
+    if summary:
+        print_key_value("Summary", summary, format=format)
+    if experiments:
+        print_key_value("Experiments", len(experiments), format=format)
+
+
+@agent.command()
+@run_id_argument
+@tracking_options
+@jsonify_exceptions_if_json_format
+def show(run_id, repo, hub_url, use_auth, format):
+    """Show a tracked Agent Run."""
+    zipline_hub, hub_conf, _repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    response = zipline_hub.call_agent_run_api(run_id)
+    _print_agent_run(response.get("run"), hub_conf.frontend_url, format=format)
+
+
+@agent.command(name="list")
+@tracking_options
+@agent_scope_option
+@list_limit_option
+@list_offset_option
+@jsonify_exceptions_if_json_format
+def list_runs(repo, hub_url, use_auth, format, scope, limit, offset):
+    """List tracked Agent Runs for a scope."""
+    zipline_hub, hub_conf, repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    response = zipline_hub.call_agent_runs_api(scope=scope or repo_root, limit=limit, offset=offset)
+    _print_agent_runs(
+        response.get("runs", []),
+        response.get("totalCount", 0),
+        hub_conf.frontend_url,
+        format=format,
+    )
+
+
+@agent.group(help="Work with the shared Agent Run journal.")
+def journal():
+    pass
+
+
+@journal.command(name="list")
+@tracking_options
+@agent_scope_option
+@journal_run_id_option
+@journal_run_name_option
+@jsonify_exceptions_if_json_format
+def journal_list(repo, hub_url, use_auth, format, scope, run_id, run_name):
+    """List journal entries for a run session, a global run name, or a scope."""
+    zipline_hub, _hub_conf, repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    resolved_scope = scope or (None if run_id or run_name else repo_root)
+    response = zipline_hub.call_agent_journal_api(
+        scope=resolved_scope,
+        run_id=run_id,
+        run_name=run_name,
+    )
+    _print_agent_journal_entries(response.get("entries", []), format=format)
+
+
+@journal.command(name="append")
+@tracking_options
+@click.option("--run-id", required=True, help="Agent Run ID for the journal entry.", type=str)
+@summary_option
+@diff_file_option
+@jsonify_exceptions_if_json_format
+def journal_append(repo, hub_url, use_auth, format, run_id, summary, diff_file):
+    """Append a journal entry for a tracked Agent Run."""
+    if not summary:
+        raise click.ClickException("--summary is required.")
+
+    diff = _read_optional_text_file(diff_file)
+    zipline_hub, _hub_conf, _repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    response = zipline_hub.call_agent_append_journal_api(
+        scope=None,
+        run_id=run_id,
+        summary=summary,
+        diff=diff,
+    )
+    if format == Format.JSON:
+        click.echo(json.dumps(response, indent=2))
+        return
+    print_success(f"Appended journal entry {response.get('entryId', 'unknown')}.", format=format)
+
+
 # zipline hub backfill compiled/joins/join
 # adhoc backfills
 @hub.command()
@@ -615,6 +1200,7 @@ def submit_schedule(
 @common_options
 @start_ds_option
 @end_ds_option
+@agent_run_id_option
 @handle_conf_not_found(log_error=True, callback=print_possible_confs)
 @handle_compile
 @jsonify_exceptions_if_json_format
@@ -627,6 +1213,7 @@ def backfill(
     force,
     start_ds,
     end_ds,
+    agent_run_id,
     assume_yes,
     skip_compile,
 ):
@@ -640,6 +1227,7 @@ def backfill(
         RunMode.BACKFILL.value,
         start_ds,
         end_ds,
+        agent_run_id=agent_run_id,
         hub_url=hub_url,
         use_auth=use_auth,
         format=format,
@@ -652,6 +1240,7 @@ def backfill(
 @conf_argument
 @common_options
 @end_ds_option
+@agent_run_id_option
 @handle_conf_not_found(log_error=True, callback=print_possible_confs)
 @handle_compile
 @jsonify_exceptions_if_json_format
@@ -663,6 +1252,7 @@ def run_adhoc(
     format,
     force,
     end_ds,
+    agent_run_id,
     assume_yes,
     skip_compile,
 ):
@@ -676,6 +1266,7 @@ def run_adhoc(
         RunMode.DEPLOY.value,
         end_ds,
         end_ds,
+        agent_run_id=agent_run_id,
         hub_url=hub_url,
         use_auth=use_auth,
         format=format,
@@ -761,6 +1352,70 @@ def schedule_all(
     submit_schedule_all(
         repo, cloud, customer_id, hub_url=hub_url, use_auth=use_auth, format=format
     )
+
+
+@hub.group(help="Inspect and wait on workflow runs.")
+def workflow():
+    pass
+
+
+@workflow.command(name="status")
+@workflow_id_argument
+@tracking_options
+@jsonify_exceptions_if_json_format
+def workflow_status(workflow_id, repo, hub_url, use_auth, format):
+    """Fetch the current status for a workflow."""
+    zipline_hub, _hub_conf, _repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    response_json = zipline_hub.call_workflow_status_api(workflow_id)
+    _print_workflow_status(response_json, format=format)
+
+
+@workflow.command(name="wait")
+@workflow_id_argument
+@tracking_options
+@click.option(
+    "--poll-seconds",
+    help="Seconds between workflow status polls.",
+    type=float,
+    default=15.0,
+    show_default=True,
+)
+@click.option(
+    "--timeout-seconds",
+    help="Maximum seconds to wait for a terminal workflow state.",
+    type=int,
+    default=3600,
+    show_default=True,
+)
+@jsonify_exceptions_if_json_format
+def workflow_wait(workflow_id, repo, hub_url, use_auth, format, poll_seconds, timeout_seconds):
+    """Wait until a workflow reaches a terminal state."""
+    zipline_hub, _hub_conf, _repo_root = _get_tracking_zipline_hub(repo, hub_url, use_auth, format)
+    started_at = time.monotonic()
+    last_status = None
+
+    while True:
+        response_json = zipline_hub.call_workflow_status_api(workflow_id)
+        status_name = _workflow_status_name(response_json.get("status"))
+
+        if status_name != last_status and format != Format.JSON:
+            print_info(f"Workflow {workflow_id} is {status_name.lower()}.", format=format)
+            last_status = status_name
+
+        if status_name in TERMINAL_WORKFLOW_STATUSES:
+            _print_workflow_status(response_json, format=format)
+            if status_name != "SUCCEEDED":
+                raise click.ClickException(
+                    f"Workflow {workflow_id} finished with terminal status {status_name.lower()}."
+                )
+            return
+
+        if time.monotonic() - started_at > timeout_seconds:
+            raise click.ClickException(
+                f"Timed out waiting for workflow {workflow_id} after {timeout_seconds} seconds."
+            )
+
+        time.sleep(poll_seconds)
 
 
 @hub.command()
@@ -881,6 +1536,24 @@ def get_common_env_map(file_path, skip_metadata_extraction=False):
     )
     common_env_map = metadata_map["executionInfo"]["env"]["common"]
     return common_env_map
+
+
+def get_common_env_map_for_conf(conf_path, root_dir="."):
+    file_path = os.path.join(root_dir, conf_path)
+    try:
+        return get_common_env_map(file_path)
+    except KeyError:
+        metadata_map = get_metadata_map(file_path)
+        team = metadata_map.get("team")
+        if not team:
+            raise
+        team_metadata_path = os.path.join(
+            root_dir,
+            f"compiled/teams_metadata/{team}/{team}_team_metadata",
+        )
+        if not os.path.exists(team_metadata_path):
+            raise
+        return get_common_env_map(team_metadata_path, skip_metadata_extraction=True)
 
 
 # zipline hub fetch compiled/joins/join
@@ -1043,9 +1716,7 @@ def eval(
         parameters["generateTestDataSkeleton"] = "true"
     response_json = zipline_hub.call_eval_api(
         conf_name=conf_name,
-        conf_hash_map={
-            conf.name: conf.hash for conf in conf_name_to_hash_dict.values()
-        },
+        conf_hash_map=hub_uploader.build_eval_conf_hash_map(conf_name_to_hash_dict),
         parameters=parameters,
     )
     if format == Format.JSON:
@@ -1259,13 +1930,40 @@ def get_hub_conf(conf_path, root_dir="."):
     This method is used when the args are not provided.
     Priority is arg -> environment variable -> common env.
     """
-    file_path = os.path.join(root_dir, conf_path)
-    common_env_map = get_common_env_map(file_path)
+    common_env_map = get_common_env_map_for_conf(conf_path, root_dir=root_dir)
     common_env_map.update(os.environ)  # Override config with cli args
     kwargs = {
         k: common_env_map.get(k.upper()) for k in HubConfig.__dataclass_fields__.keys()
     }
     return HubConfig(**kwargs)
+
+
+def get_repo_hub_conf(root_dir="."):
+    metadata_candidates = []
+    default_metadata_path = os.path.join(root_dir, DEFAULT_TEAM_METADATA_CONF)
+    if os.path.exists(default_metadata_path):
+        metadata_candidates.append(DEFAULT_TEAM_METADATA_CONF)
+
+    for path in sorted(glob.glob(os.path.join(root_dir, "compiled/teams_metadata/*/*_team_metadata"))):
+        relative_path = os.path.relpath(path, root_dir)
+        if relative_path not in metadata_candidates:
+            metadata_candidates.append(relative_path)
+
+    if not metadata_candidates:
+        raise click.ClickException(
+            f"No compiled team metadata found under {root_dir}. Run `zipline compile --force` first."
+        )
+
+    last_error = None
+    for metadata_path in metadata_candidates:
+        try:
+            return get_hub_conf_from_metadata_conf(metadata_path, root_dir=root_dir)
+        except Exception as exc:  # pragma: no cover - exercised through fallback behavior
+            last_error = exc
+
+    raise click.ClickException(
+        f"Could not resolve Hub config from compiled team metadata under {root_dir}: {last_error}"
+    )
 
 
 def get_hub_conf_from_metadata_conf(
@@ -1289,7 +1987,9 @@ def get_hub_conf_from_metadata_conf(
 
     cloud_provider = cloud_provider or common_env_map.get("CLOUD_PROVIDER")
 
-    if not cloud_provider:
+    if not cloud_provider and hub_url and hub_url.startswith("http://"):
+        cloud_provider = None
+    elif not cloud_provider:
         raise click.UsageError(
             "Cloud provider is not set. Use --cloud or define CLOUD_PROVIDER in team env."
         )

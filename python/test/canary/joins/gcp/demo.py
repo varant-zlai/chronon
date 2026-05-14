@@ -28,6 +28,19 @@ source = EventSource(
     ),
 )
 
+source_with_event_type = EventSource(
+    table=exports.user_activities.table,
+    query=Query(
+        selects=selects(
+            user_id="user_id",
+            listing_id="listing_id",
+            event_type="event_type",
+            row_id="event_id"
+        ),
+        time_column="event_time_ms",
+    ),
+)
+
 # Join with user behavioral features and listing attributes
 v1 = Join(
     left=source,
@@ -135,10 +148,83 @@ derivations_v1 = Join(
             expression="*"
         )
     ],
-    version=2,
+    version=4,
     online=True,
     output_namespace="data",
     step_days=30,
     offline_schedule="0 4 * * *",
     online_schedule="0 3 * * *"
+)
+
+
+# CTR-oriented join variant with a few lightweight interaction features for model experiments.
+derivations_v2 = Join(
+    left=source_with_event_type,
+    row_ids=["event_id"],
+    right_parts=[
+        JoinPart(
+            group_by=dim_listings.v1,
+        ),
+        JoinPart(
+            group_by=user_activities.v1,
+        ),
+    ],
+    derivations=[
+        Derivation(
+            name="is_listing_heavy",
+            expression="IF(listing_id_weight_grams > 1000, 1, 0)"
+        ),
+        Derivation(
+            name="is_item_handmade",
+            expression="array_contains(split(listing_id_tags, ','), 'handmade')"
+        ),
+        Derivation(
+            name="price_log",
+            expression="log1p(listing_id_price_cents)"
+        ),
+        Derivation(
+            name="price_bucket",
+            expression=
+            """
+                CASE
+                    WHEN listing_id_price_cents < 1000 THEN 0
+                    WHEN listing_id_price_cents < 5000 THEN 1
+                    WHEN listing_id_price_cents < 10000 THEN 2
+                    WHEN listing_id_price_cents < 50000 THEN 3
+                    ELSE 4
+                END
+            """
+        ),
+        Derivation(
+            name="user_click_to_view_rate_7d",
+            expression=
+            """
+                CASE
+                    WHEN COALESCE(user_id_view_event_sum_7d, 0) > 0
+                        THEN CAST(COALESCE(user_id_click_event_sum_7d, 0) AS DOUBLE) /
+                             CAST(user_id_view_event_sum_7d AS DOUBLE)
+                    ELSE 0.0
+                END
+            """
+        ),
+        Derivation(
+            name="user_click_rate_delta_1d_30d",
+            expression="COALESCE(user_id_click_event_average_1d, 0.0) - COALESCE(user_id_click_event_average_30d, 0.0)"
+        ),
+        Derivation(
+            name="price_x_user_click_rate_7d",
+            expression="COALESCE(log1p(listing_id_price_cents), 0.0) * COALESCE(user_id_click_event_average_7d, 0.0)"
+        ),
+        Derivation(
+            name="*",
+            expression="*"
+        )
+    ],
+    version=3,
+    online=True,
+    output_namespace="data",
+    step_days=30,
+    offline_schedule="0 4 * * *",
+    online_schedule="0 3 * * *",
+    modular_execution=True
 )

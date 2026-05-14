@@ -118,3 +118,7 @@ def compute_and_upload_diffs(
 
     print_success(f"{len(names_to_hashes)} hashes updated on branch '{branch}'.", format=format)
     return diffed_confs
+
+
+def build_eval_conf_hash_map(local_repo_confs: dict[str, Conf]) -> dict[str, str]:
+    return {name: conf.hash for name, conf in local_repo_confs.items()}

@@ -3,6 +3,7 @@ from google.cloud.aiplatform.utils import prediction_utils
 import xgboost as xgb
 import pandas as pd
 import joblib
+import json
 import os
 
 class CTRPredictor(Predictor):
@@ -22,6 +23,10 @@ class CTRPredictor(Predictor):
         # Load the model
         model_path = os.path.join(artifacts_uri, "model.joblib")
         self.model = joblib.load(model_path)
+        metadata_path = os.path.join(artifacts_uri, "metadata.json")
+        with open(metadata_path, "r", encoding="utf-8") as metadata_file:
+            metadata = json.load(metadata_file)
+        self.feature_order = metadata["feature_names"]
         
         print(f"Model loaded from {model_path}")
     
@@ -41,14 +46,7 @@ class CTRPredictor(Predictor):
         df = pd.DataFrame(instances)
         
         # Ensure correct feature order (must match training)
-        feature_order = [
-            'user_id_click_event_average_7d',
-            'listing_price_cents',
-            'price_log',
-            'price_bucket'
-        ]
-        
-        return df[feature_order]
+        return df[self.feature_order]
     
     def predict(self, instances: pd.DataFrame) -> list:
         """Run XGBoost prediction
@@ -77,4 +75,3 @@ class CTRPredictor(Predictor):
         ]
         
         return {"predictions": formatted_predictions}
-

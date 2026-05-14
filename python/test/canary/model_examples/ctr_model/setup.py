@@ -1,8 +1,8 @@
 from setuptools import setup, find_packages
 
 setup(
-    name='test_ctr_model',
-    version='1.0',
+    name='test_ctr_model_v2',
+    version='2.0',
     packages=find_packages(),
     install_requires=[
         'xgboost==2.1.3',

@@ -483,6 +483,50 @@ class ZiplineHub:
             print_error(f"Error calling workflow cancel API: {self._get_error_details(e)}", format=self.format)
             raise e
 
+    def call_workflow_get_api(self, workflow_id):
+        url = f"{self.base_url}/workflow/v2/{workflow_id}"
+        try:
+            response = requests.get(url, headers=self.additional_headers(self.base_url))
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling workflow get API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "workflow get")
+            print_error(
+                f"Error calling workflow get API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_workflow_status_api(self, workflow_id):
+        url = f"{self.base_url}/workflow/v2/{workflow_id}/status"
+        try:
+            response = requests.get(url, headers=self.additional_headers(self.base_url))
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling workflow status API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "workflow status")
+            print_error(
+                f"Error calling workflow status API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
     def call_streaming_redeploy_api(self, metadata_names: list[str]) -> dict:
         url = f"{self.base_url}/streaming/v1/redeploy"
         request_body = {"metadataNames": metadata_names}
@@ -643,6 +687,7 @@ class ZiplineHub:
         start=None,
         end=None,
         skip_long_running=False,
+        agent_run_id=None,
     ):
         url = f"{self.base_url}/workflow/v2/start"
         end_dt = end.strftime("%Y-%m-%d") if end else date.today().strftime("%Y-%m-%d")
@@ -661,6 +706,8 @@ class ZiplineHub:
             "end": end_dt,
             "skipLongRunningNodes": skip_long_running,
         }
+        if agent_run_id is not None:
+            workflow_request["agentRunId"] = agent_run_id
         try:
             response = requests.post(
                 url, json=workflow_request, headers=self.additional_headers(self.base_url)
@@ -678,6 +725,203 @@ class ZiplineHub:
         except requests.RequestException as e:
             self.handle_unauth(e, "workflow start")
             print_error(f"Error calling workflow start API: {self._get_error_details(e)}", format=self.format)
+            raise e
+
+    def call_agent_start_api(self, run_name=None, scope=None, branch=None, user=None, mode=None, task=None, resume_run_id=None):
+        url = f"{self.base_url}/agents/v2/start"
+        request_body = {}
+        if run_name is not None:
+            request_body["runName"] = run_name
+        if scope is not None:
+            request_body["scope"] = scope
+        if branch is not None:
+            request_body["branch"] = branch
+        if user is not None:
+            request_body["user"] = user
+        if mode is not None:
+            request_body["mode"] = mode
+        if task is not None:
+            request_body["task"] = task
+        if resume_run_id is not None:
+            request_body["resumeRunId"] = resume_run_id
+        try:
+            response = requests.post(
+                url, json=request_body, headers=self.additional_headers(self.base_url)
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent start API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent start")
+            print_error(
+                f"Error calling agent start API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_agent_update_api(
+        self,
+        run_id,
+        status=None,
+        plan=None,
+        experiments=None,
+        diff=None,
+        linked_workflow_ids=None,
+        summary=None,
+    ):
+        url = f"{self.base_url}/agents/v2/runs/{run_id}"
+        request_body = {}
+        if status is not None:
+            request_body["status"] = status
+        if plan is not None:
+            request_body["plan"] = plan
+        if experiments is not None:
+            request_body["experiments"] = experiments
+        if diff is not None:
+            request_body["diff"] = diff
+        if linked_workflow_ids is not None:
+            request_body["linkedWorkflowIds"] = linked_workflow_ids
+        if summary is not None:
+            request_body["summary"] = summary
+        try:
+            response = requests.post(
+                url, json=request_body, headers=self.additional_headers(self.base_url)
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent update API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent update")
+            print_error(
+                f"Error calling agent update API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_agent_run_api(self, run_id):
+        url = f"{self.base_url}/agents/v2/runs/{run_id}"
+        try:
+            response = requests.get(url, headers=self.additional_headers(self.base_url))
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent get-run API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent get-run")
+            print_error(
+                f"Error calling agent get-run API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_agent_runs_api(self, scope=None, limit=20, offset=0):
+        url = f"{self.base_url}/agents/v2/runs"
+        params = {"limit": limit, "offset": offset}
+        if scope is not None:
+            params["scope"] = scope
+        try:
+            response = requests.get(
+                url, params=params, headers=self.additional_headers(self.base_url)
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent list-runs API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent list-runs")
+            print_error(
+                f"Error calling agent list-runs API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_agent_append_journal_api(self, scope, run_id, summary, diff=None, run_name=None):
+        url = f"{self.base_url}/agents/v2/journal"
+        request_body = {
+            "runId": run_id,
+            "summary": summary,
+        }
+        if scope is not None:
+            request_body["scope"] = scope
+        if diff is not None:
+            request_body["diff"] = diff
+        if run_name is not None:
+            request_body["runName"] = run_name
+        try:
+            response = requests.post(
+                url, json=request_body, headers=self.additional_headers(self.base_url)
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent append-journal API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent append-journal")
+            print_error(
+                f"Error calling agent append-journal API: {self._get_error_details(e)}",
+                format=self.format,
+            )
+            raise e
+
+    def call_agent_journal_api(self, scope=None, run_id=None, run_name=None):
+        url = f"{self.base_url}/agents/v2/journal"
+        try:
+            params = {}
+            if scope is not None:
+                params["scope"] = scope
+            if run_id is not None:
+                params["runId"] = run_id
+            if run_name is not None:
+                params["runName"] = run_name
+            response = requests.get(url, params=params, headers=self.additional_headers(self.base_url))
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.JSONDecodeError as e:
+            print_error(
+                f"Error calling agent journal API: Invalid JSON response\n"
+                f"Response status: {response.status_code}\n"
+                f"Response text: {response.text[:500]}",
+                format=self.format,
+            )
+            raise e
+        except requests.RequestException as e:
+            self.handle_unauth(e, "agent journal")
+            print_error(
+                f"Error calling agent journal API: {self._get_error_details(e)}",
+                format=self.format,
+            )
             raise e
 
     def preview_clear_downstream(self, conf_name, branch, user, start, end):

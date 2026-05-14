@@ -69,6 +69,145 @@ class TestZiplineHub:
         assert "X-Zipline-Version" in call_kwargs[1]["headers"]
 
     @patch("requests.post")
+    def test_call_workflow_start_api_includes_agent_run_id(self, mock_post):
+        mock_response = Mock()
+        mock_response.json.return_value = {"workflowId": "456"}
+        mock_response.raise_for_status.return_value = None
+        mock_post.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        hub.call_workflow_start_api(
+            "test_conf",
+            "backfill",
+            "main",
+            "user1",
+            "hash123",
+            agent_run_id="run-123",
+        )
+
+        call_kwargs = mock_post.call_args
+        assert call_kwargs[1]["json"]["agentRunId"] == "run-123"
+
+    @patch("requests.get")
+    def test_call_workflow_status_api(self, mock_get):
+        mock_response = Mock()
+        mock_response.json.return_value = {"workflowId": "wf-1", "status": "RUNNING"}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_workflow_status_api("wf-1")
+
+        assert result == {"workflowId": "wf-1", "status": "RUNNING"}
+        call_kwargs = mock_get.call_args
+        assert call_kwargs[0][0] == "http://example.com/workflow/v2/wf-1/status"
+
+    @patch("requests.post")
+    def test_call_agent_start_api(self, mock_post):
+        mock_response = Mock()
+        mock_response.json.return_value = {"runId": "agent-run-1", "sessionId": "session-1"}
+        mock_response.raise_for_status.return_value = None
+        mock_post.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_agent_start_api(
+            run_name="demo canary window",
+            scope="/repo/demo",
+            branch="agent/demo-canary-window-20260508",
+            user="user1",
+            mode="DRAFT",
+            task="Add a 60 day window and run a backfill.",
+        )
+
+        assert result == {"runId": "agent-run-1", "sessionId": "session-1"}
+        call_kwargs = mock_post.call_args
+        assert call_kwargs[0][0] == "http://example.com/agents/v2/start"
+        assert call_kwargs[1]["json"] == {
+            "runName": "demo canary window",
+            "scope": "/repo/demo",
+            "branch": "agent/demo-canary-window-20260508",
+            "user": "user1",
+            "mode": "DRAFT",
+            "task": "Add a 60 day window and run a backfill.",
+        }
+
+    @patch("requests.post")
+    def test_call_agent_start_api_with_resume_run_id(self, mock_post):
+        mock_response = Mock()
+        mock_response.json.return_value = {"runId": "agent-run-2", "sessionId": "session-1"}
+        mock_response.raise_for_status.return_value = None
+        mock_post.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_agent_start_api(
+            branch="feature/demo",
+            user="user1",
+            resume_run_id="session-1",
+        )
+
+        assert result == {"runId": "agent-run-2", "sessionId": "session-1"}
+        call_kwargs = mock_post.call_args
+        assert call_kwargs[1]["json"] == {
+            "branch": "feature/demo",
+            "user": "user1",
+            "resumeRunId": "session-1",
+        }
+
+    @patch("requests.get")
+    def test_call_agent_journal_api_with_run_id(self, mock_get):
+        mock_response = Mock()
+        mock_response.json.return_value = {"entries": []}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_agent_journal_api(scope="/repo/demo", run_id="session-1")
+
+        assert result == {"entries": []}
+        call_kwargs = mock_get.call_args
+        assert call_kwargs[0][0] == "http://example.com/agents/v2/journal"
+        assert call_kwargs[1]["params"] == {"scope": "/repo/demo", "runId": "session-1"}
+
+    @patch("requests.get")
+    def test_call_agent_journal_api_with_run_name(self, mock_get):
+        mock_response = Mock()
+        mock_response.json.return_value = {"entries": []}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_agent_journal_api(run_name="demo canary window")
+
+        assert result == {"entries": []}
+        call_kwargs = mock_get.call_args
+        assert call_kwargs[0][0] == "http://example.com/agents/v2/journal"
+        assert call_kwargs[1]["params"] == {"runName": "demo canary window"}
+
+    @patch("requests.post")
+    def test_call_agent_update_api(self, mock_post):
+        mock_response = Mock()
+        mock_response.json.return_value = {"message": "Agent run updated"}
+        mock_response.raise_for_status.return_value = None
+        mock_post.return_value = mock_response
+
+        hub = ZiplineHub("http://example.com")
+        result = hub.call_agent_update_api(
+            run_id="run-1",
+            status="RUNNING",
+            plan=[{"id": "journal", "status": "completed"}],
+            summary="Scanning journal",
+        )
+
+        assert result == {"message": "Agent run updated"}
+        call_kwargs = mock_post.call_args
+        assert call_kwargs[0][0] == "http://example.com/agents/v2/runs/run-1"
+        assert call_kwargs[1]["json"] == {
+            "status": "RUNNING",
+            "plan": [{"id": "journal", "status": "completed"}],
+            "summary": "Scanning journal",
+        }
+
+    @patch("requests.post")
     def test_call_streaming_redeploy_api_success(self, mock_post):
         """Test streaming redeploy API call posts correct URL and body."""
         mock_response = Mock()

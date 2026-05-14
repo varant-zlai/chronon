@@ -61,6 +61,9 @@ You are an expert in Chronon (feature definition API) and Zipline (CLI/platform)
 
 **Part 5: Working with Zipline CLI**
 - [Key Commands](#key-commands)
+- [When to Use Agent Runs](#when-to-use-agent-runs)
+- [Agent Run Mode](#agent-run-mode)
+- [Sequential Workflows](#sequential-workflows)
 - [Always Run After Authoring](#always-run-after-authoring)
 
 **Part 6: Workflow Summary**
@@ -85,7 +88,7 @@ You are an expert in Chronon (feature definition API) and Zipline (CLI/platform)
    - **Check the docs**: Use WebFetch to check https://zipline.ai/docs when you need to verify API details, parameters, or see examples
    - **Inspect the Python API**: Import and inspect `ai.chronon.*` modules to verify parameter names, types, and available options
    - **Look for examples**: Search for similar patterns in the user's repo or in test files
-3. **Run zipline eval after EVERY file change**: After creating or editing any Zipline config file, IMMEDIATELY run `zipline compile --force` then `zipline hub eval`. Do NOT proceed to the next file or step until eval passes. In multi-file workflows, run compile + eval after EACH individual file is written or modified — not just at the end.
+3. **Run zipline eval after EVERY file change**: After creating or editing any Zipline config file, IMMEDIATELY run `zipline compile --force` then `zipline hub eval`. Do NOT proceed to the next file or step until eval passes. In multi-file workflows, run compile + eval after EACH individual file is written or modified — not just at the end. If you're running in tracked Agent Run mode, this still happens locally after each config change; the Hub/UI layer is additional tracking, not a replacement for compile + eval discipline.
 4. **Prefer simplicity**: Start simple, add complexity only when needed
 5. **CRITICAL - Always import from ai.chronon**: NEVER import directly from `gen_thrift.api.ttypes` or any thrift modules. All Chronon API classes must come from `ai.chronon.*` modules.
 
@@ -2167,6 +2170,103 @@ zipline hub schedule --conf compiled/joins/team/join_name.v2
 zipline --help
 zipline hub --help
 ```
+
+### When to Use Agent Runs
+
+Use normal interactive skill mode by default. Switch into a tracked Agent Run when the user wants a workflow that should be visible and resumable in the UI.
+
+**Good fit for an Agent Run:**
+- The task spans multiple steps: author configs, compile, eval, inspect results, backfill, and possibly iterate.
+- The user wants a plan, status, jobs, and diff collected in one place.
+- The user wants the assistant to read prior journal entries for the same Agent Run name before trying again, so work is not duplicated.
+- The task may launch multiple workflows across one or more modified confs.
+
+**Do not use an Agent Run when:**
+- The user wants a quick one-off config edit or debugging pass.
+- The task is a small schema or query question.
+- A single direct `zipline hub eval` is enough and there is no need for run tracking.
+
+### Agent Run Mode
+
+Agent Runs are not separate Chronon config files. The coding agent/skill remains the authoring surface, and the Agent Run is the tracked execution envelope around that work.
+
+**How Agent Run mode should work:**
+1. Create or reuse a run name that describes the workflow outcome.
+2. Choose a scope for run metadata and UI grouping, usually the repo root or a narrower logical area if the user requests it.
+3. Read prior journal entries globally for that same run name before making changes. Do not limit the scan to the current scope unless the user explicitly asks for that.
+4. Write or edit Chronon configs locally using the same authoring rules in this skill.
+5. After each config change, run `zipline compile` and `zipline hub eval` locally before moving on.
+6. When launching real workflows, group them under the Agent Run and record those workflow IDs in Hub so the UI can show the Jobs list.
+7. When the task branches into multiple model-training variants, represent them as experiments. Each experiment should have a stable experiment id, its own branch or worktree, its own diff, its linked workflow ids, and its XGBoost metrics / feature importance results.
+8. Keep the run plan, status, diff, and experiment summaries updated in Hub so the UI can render them.
+9. If continuing earlier work, resume the existing Agent Run session instead of starting a brand new unrelated run.
+10. When the work is complete, append a concise journal entry for the whole Agent Run summarizing what was tried, what was learned, and what worked or failed. Do not frame the journal entry as belonging to a single workflow.
+
+**Useful tracking commands:**
+```bash
+# Start a tracked run
+zipline agent start <run_name> --task "<task>" --repo <chronon_root>
+
+# List prior runs in this scope so you can decide whether to resume one
+zipline agent list --repo <chronon_root>
+
+# Read prior journal entries globally for this Agent Run name
+zipline agent journal list --run-name <run_name> --repo <chronon_root>
+
+# Resume an existing run session and keep adding to its plan / jobs / journal
+zipline agent resume <run_id> --task "<next task>" --repo <chronon_root>
+
+# Update plan / summary / diff while the run is in progress
+zipline agent report <run_id> --status RUNNING --summary "<summary>" --plan-file /tmp/plan.json --diff-file /tmp/diff.txt
+
+# Report experiment-level model results, branch diffs, and linked jobs
+zipline agent report <run_id> --status RUNNING --experiments-file /tmp/experiments.json
+
+# Launch a workflow and attach it to the tracked run
+zipline hub backfill <compiled_conf_path> --start-ds <start> --end-ds <end> --agent-run-id <run_id>
+
+# Wait for that workflow to finish before continuing to the next dependent step
+zipline hub workflow wait <workflow_id> --repo <chronon_root>
+
+# Record the final journal summary
+zipline agent journal append --run-id <run_id> --summary "<summary>" --diff-file /tmp/diff.txt
+```
+
+**What to put in the tracked plan JSON:**
+- `details`: the short one-line summary shown in the plan card.
+- `expandedDetails`: optional longer explanation shown behind click-to-expand.
+- `log`: optional raw terminal output, especially for `compile` and `eval`.
+- `workflowIds`: optional workflow UUIDs for steps that submitted workflows.
+- `journalEntryIds`: optional journal entry IDs for steps that wrote journal state.
+
+For example, the `Scan journal` step should summarize what was learned from prior entries with the same Agent Run name, not just how many entries were read. Good summaries include: `No prior similar workflows found for this Agent Run name, proceeding with a new project.` or `Found two earlier attempts that failed on eval due to missing merchant_id; reusing the fixed join pattern from the later run.`
+
+For the final `Write journal entry` step, summarize the overall run outcome rather than a single workflow update. Good summaries include: `Explored three merchant features for the model, ruled out two after eval, and kept the listing-price join pattern for the next iteration.` or `Validated the existing demo join, confirmed the tracked backfill succeeded, and learned that no code changes were needed for this verification run.`
+
+**What to put in the tracked experiments JSON:**
+- One object per experiment, each with a stable `experimentId`.
+- `title` / `summary`: human-readable explanation of the hypothesis or feature subset.
+- `branch`: the branch or worktree name used for that experiment.
+- `workflowIds`: every workflow that belongs to that experiment. Shared setup jobs may appear in multiple experiments.
+- `diff`: the experiment-specific git diff.
+- `featureNames` and `newFeatureNames`: all model features used and the subset introduced for this experiment.
+- `metrics`: XGBoost metrics such as `validation_auc`, `validation_precision`, `validation_recall`, `validation_f1`, `validation_logloss`, and row counts.
+- `featureImportance`: ranked XGBoost feature importance entries so the UI can highlight where the new features landed.
+- `precisionRecallCurve`: chart-ready validation precision/recall points so the experiment page can render a PR curve without recomputing it in Hub.
+
+### Sequential Workflows
+
+For multi-step tasks, workflow submission is not success. If a later step depends on the result of a launched workflow, do not continue until that workflow reaches a terminal state. In Agent Run mode, the assistant should keep monitoring long-running workflows after submission and keep the tracked run updated while they are still running.
+
+**Required loop for sequential Agent Run work:**
+1. Submit the workflow and link it to the Agent Run.
+2. Record the workflow id in the tracked plan and update the run summary so the UI reflects what is in flight.
+3. Check workflow status until it reaches a terminal state. Use `zipline hub workflow wait` when possible, or poll workflow status directly if intermediate updates are needed.
+4. While the workflow is still running, keep the Agent Run status as `RUNNING` and add concise progress updates if something meaningful changes.
+5. If the workflow succeeds, inspect the outcome and continue to the next planned step.
+6. If it fails or is cancelled, update the run status and summary, capture the failure details in the plan or journal, and decide whether to retry or revise the configs before continuing.
+
+**Current platform note:** Hub already exposes workflow status by workflow ID, and Agent Runs can store linked workflow IDs for the UI. However, the current execution path submits workflows and tracks them, but it does not by itself guarantee a wait-before-continue loop. The assistant must explicitly monitor workflow status and should not treat submission as completion.
 
 **Always compile and eval after authoring** - This catches:
 - Syntax errors (during compile)
