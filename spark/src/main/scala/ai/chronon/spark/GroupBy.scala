@@ -571,13 +571,12 @@ object GroupBy {
 
         val joinOutputTable = joinConf.metaData.outputTable
         val topic = joinConf.left.topic
-        val newSource = joinConf.left.deepCopy()
+        val newSource = joinSource.toDirectSource(joinOutputTable)
 
         if (newSource.isSetEvents) {
 
           val events = newSource.getEvents
           events.setQuery(joinSource.query)
-          events.setTable(joinOutputTable)
           // set invalid topic to make sure inferAccuracy works as expected
           events.setTopic(topic + Constants.TopicInvalidSuffix)
 
@@ -585,7 +584,6 @@ object GroupBy {
 
           val entities = newSource.getEntities
           entities.setQuery(joinSource.query)
-          entities.setSnapshotTable(joinOutputTable)
           // TODO: PITC backfill of temporal entity tables require mutations to be set & enriched
           // Do note that mutations can only be backfilled if the aggregations are all deletable
           // It is very unlikely that we will ever need to PITC backfill

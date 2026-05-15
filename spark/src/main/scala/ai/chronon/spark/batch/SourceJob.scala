@@ -27,7 +27,9 @@ class SourceJob(node: SourceWithFilterNode, metaData: MetaData, range: DateRange
 
   def run(): Unit = tableUtils.withJobDescription(s"SourceJob($outputTable) $dateRange") {
 
-    val source = sourceWithFilter.source
+    val source = ai.chronon.spark.JoinUtils.materializeJoinSource(sourceWithFilter.source,
+                                                                  dateRange.end,
+                                                                  tableUtils)
 
     val timeProjection = if (source.dataModel == EVENTS) {
       Seq(Constants.TimeColumn -> Option(source.query).map(_.timeColumn).orNull)

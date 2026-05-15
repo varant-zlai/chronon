@@ -41,6 +41,7 @@ case class MonolithJoinPlanner(join: Join)(implicit outputPartitionSpec: Partiti
 
   def metadataUploadNode: Node = {
     val stepDays = 1 // Default step days for metadata upload
+    val leftJoinSourceDeps = TableDependencies.fromJoinSources(Seq(join.left).asJava)
 
     // Create table dependencies for all GroupBy parts (both direct GroupBy deps and upstream join deps)
     val allDeps = Option(join.joinParts).map(_.toScala).getOrElse(Seq.empty).flatMap { joinPart =>
@@ -73,12 +74,13 @@ case class MonolithJoinPlanner(join: Join)(implicit outputPartitionSpec: Partiti
       // Return both the GroupBy dependency and any upstream join dependencies
       Seq(groupByDep) ++ upstreamJoinDeps
     }
+    val metadataUploadDeps = leftJoinSourceDeps ++ allDeps
 
     val metaData =
       MetaDataUtils.layer(join.metaData,
                           "metadata_upload",
                           join.metaData.name + "__metadata_upload",
-                          allDeps.toSeq,
+                          metadataUploadDeps.toSeq,
                           Some(stepDays))
     val node = new planner.JoinMetadataUpload().setJoin(join)
     toNode(metaData, _.setJoinMetadataUpload(node), semanticMonolithJoin(join))

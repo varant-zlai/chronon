@@ -67,26 +67,42 @@ object JoinUtils {
     * Util methods for join computation
     */
 
+  def materializeJoinSource(source: api.Source,
+                            endPartition: String,
+                            tableUtils: TableUtils,
+                            showDf: Boolean = false): api.Source = {
+    if (!source.isSetJoinSource) {
+      source
+    } else {
+      val joinSource = source.getJoinSource
+      logger.info(s"Materializing upstream join for chained left source: ${joinSource.join.metaData.name}")
+      new ai.chronon.spark.Join(joinSource.join, endPartition, tableUtils, showDf = showDf).computeJoin()
+      joinSource.toDirectSource(joinSource.join.metaData.outputTable)
+    }
+  }
+
   def leftDf(joinConf: ai.chronon.api.Join,
              range: PartitionRange,
              tableUtils: TableUtils,
              allowEmpty: Boolean = false,
              limit: Option[Int] = None): Option[DataFrame] = {
 
-    val timeProjection = if (joinConf.left.dataModel == EVENTS) {
-      Seq(Constants.TimeColumn -> Option(joinConf.left.query).map(_.timeColumn).orNull)
+    val leftSource = materializeJoinSource(joinConf.left, range.end, tableUtils)
+
+    val timeProjection = if (leftSource.dataModel == EVENTS) {
+      Seq(Constants.TimeColumn -> Option(leftSource.query).map(_.timeColumn).orNull)
     } else {
       Seq()
     }
 
     implicit val tu: TableUtils = tableUtils
-    val effectiveLeftSpec = joinConf.left.query.partitionSpec(tableUtils.partitionSpec)
+    val effectiveLeftSpec = leftSource.query.partitionSpec(tableUtils.partitionSpec)
     val effectiveLeftRange = range.translate(effectiveLeftSpec)
 
     val partitionColumnOfLeft = effectiveLeftSpec.column
 
-    var df = tableUtils.scanDf(joinConf.left.query,
-                               joinConf.left.table,
+    var df = tableUtils.scanDf(leftSource.query,
+                               leftSource.table,
                                Some((Map(partitionColumnOfLeft -> null) ++ timeProjection).toMap),
                                range = Some(effectiveLeftRange))
 

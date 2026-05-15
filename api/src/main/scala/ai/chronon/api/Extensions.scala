@@ -1313,19 +1313,21 @@ object Extensions {
   implicit class JoinSourceOps(joinSource: JoinSource) {
     // convert chained joinSource into event or entity sources
     def toDirectSource(joinOutputTable: String): Source = {
-      val joinTable = joinSource.getJoin.getMetaData.outputTable
       val result = new Source()
       joinSource.join.left.dataModel match {
         case ENTITIES =>
           val inner = new EntitySource()
-          inner.setSnapshotTable(joinTable)
-          inner.setQuery(joinSource.getQuery)
+          inner.setSnapshotTable(joinOutputTable)
+          inner.setQuery(Option(joinSource.getQuery).map(_.deepCopy()).orNull)
+          inner.setMutationTopic(joinSource.join.left.topic)
           result.setEntities(inner)
 
         case EVENTS =>
           val inner = new EventSource()
-          inner.setTable(joinTable)
-          inner.setQuery(joinSource.getQuery)
+          inner.setTable(joinOutputTable)
+          inner.setQuery(Option(joinSource.getQuery).map(_.deepCopy()).orNull)
+          inner.setTopic(joinSource.join.left.topic)
+          inner.setIsCumulative(joinSource.join.left.isCumulative)
           result.setEvents(inner)
       }
       result
